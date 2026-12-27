@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mon Budget</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Mon Budget</h1>
+  <div class="month">
+    <button id="prev" aria-label="Mois précédent">‹</button>
+    <input type="month" id="month" aria-label="Mois">
+    <button id="next" aria-label="Mois suivant">›</button>
+  </div>
+  <button id="pdf" class="primary">Exporter en PDF</button>
+</header>
+<nav id="nav"></nav>
+<main id="main"></main>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="vendor/jspdf.plugin.autotable.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

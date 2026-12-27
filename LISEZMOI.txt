@@ -1,0 +1,8 @@
+Mon Budget
+==========
+1. Décompressez le dossier.
+2. Double-cliquez sur index.html. Aucune installation, aucun serveur, fonctionne hors ligne.
+
+Gardez index.html, style.css, app.js et le dossier vendor ensemble.
+Les données sont enregistrées dans le navigateur : utilisez l'onglet Données pour les sauvegarder.
+La bibliothèque PDF (jsPDF et jsPDF-AutoTable, licence MIT) est dans vendor/.
