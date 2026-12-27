@@ -4,7 +4,7 @@ const TABS = {dash:'Tableau de bord', rev:'Revenus', fix:'Charges fixes', course
 const FIXCATS = ['Loyer','Énergie','Abonnement','Assurance','Crédit','Autre fixe'];
 const DEPCATS = ['Courses','Restaurant','Transport','Santé','Loisirs','Maison','Habits','Autre'];
 const PER = {1:'Mensuel',2:'Tous les 2 mois',3:'Trimestriel',12:'Annuel'};
-const blank = () => ({rev:[], fix:[], list:[], dep:[], ep:[], epm:[], inv:[], invm:[], budgets:{}});
+const blank = () => ({rev:[], fix:[], list:[], dep:[], ep:[], epm:[], inv:[], invm:[], budgets:{}, listMax:0});
 
 let S = blank(), tab = 'dash', edit = null;
 try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY)) || {}); } catch (e) {}
@@ -102,6 +102,19 @@ function chart() {
   <div class="actions">${names.map((n, j) => `<span><b style="color:${colors[j]}">■</b> ${n}</span>`).join('')}</div>`;
 }
 
+function listBudget() {
+  const max = num(S.listMax), used = sum(S.list, x => num(x.qty) * num(x.price));
+  return {max, used, left: round(max - used), noPrice: S.list.filter(x => !num(x.price)).length};
+}
+function budgetCard() {
+  const b = listBudget();
+  const field = `<form id="listmax"><label>Budget max de la liste (€)<input name="max" type="number" step="0.01" min="0" value="${b.max || ''}" placeholder="ex. 80"></label><button class="primary">Valider</button></form>`;
+  if (!b.max) return card('Budget courses', field);
+  return card('Budget courses', field + `<div class="kpis" style="margin:12px 0 8px">${kpi('Budget max', eur(b.max))}${kpi('Liste estimée', eur(b.used))}${kpi(b.left < 0 ? 'Dépassement' : 'Reste', eur(Math.abs(b.left)), b.left < 0 ? 'neg' : 'pos')}</div>
+    <div class="bar" role="progressbar" aria-label="Budget utilisé" aria-valuenow="${Math.round(b.used / b.max * 100)}"><i class="${b.left < 0 ? 'over' : ''}" style="width:${Math.min(100, b.used / b.max * 100)}%"></i></div>` +
+    (b.noPrice ? `<p class="neg">${b.noPrice} article(s) sans prix : non décompté(s). Cliquez sur « Modifier » pour ajouter le prix.</p>` : ''));
+}
+
 /* ---------- vues ---------- */
 const views = {
   dash() {
@@ -131,7 +144,7 @@ const views = {
   courses() {
     const checked = S.list.filter(x => x.done), est = a => sum(a, x => num(x.qty) * num(x.price));
     const known = [...new Set(S.list.map(x => x.name).concat(S.dep.flatMap(x => x.items || [])))];
-    return card('Ajouter à la liste de courses', form('list', [['name','Article','text'], ['qty','Quantité','number',1], ['price','Prix unitaire estimé (€)','number','',true]]).replace('name="name"', 'name="name" list="known"') + `<datalist id="known">${known.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`) +
+    return budgetCard() + card('Ajouter à la liste de courses', form('list', [['name','Article','text'], ['qty','Quantité','number',1], ['price','Prix unitaire estimé (€)','number','',true]]).replace('name="name"', 'name="name" list="known"') + `<datalist id="known">${known.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`) +
       card(`Ma liste · estimation ${eur(est(S.list))}`, table(['Pris','Article','Qté','Prix estimé',''], S.list.map(x => `<tr class="${x.done ? 'done' : ''}"><td><input type="checkbox" data-check="${esc(x.id)}" ${x.done ? 'checked' : ''} aria-label="Pris"></td><td>${esc(x.name)}</td><td class="num">${num(x.qty)}</td><td class="num">${eur(num(x.qty) * num(x.price))}</td>${actions('list', x.id)}</tr>`), 'La liste est vide.') +
       (checked.length ? `<form id="buy" class="actions"><label>Total payé en caisse (€)<input name="total" type="number" step="0.01" min="0.01" required value="${est(checked) || ''}"></label><label>Date<input name="date" type="date" required value="${defDate()}"></label><button class="primary">Enregistrer l'achat (${checked.length} article${checked.length > 1 ? 's' : ''})</button></form>` : '<p class="mute">Cochez les articles achetés pour enregistrer le ticket en dépense.</p>'));
   },
@@ -186,6 +199,7 @@ document.addEventListener('submit', e => {
     S.list = S.list.filter(x => !x.done);
     month = d.date.slice(0, 7); return commit();
   }
+  if (f.id === 'listmax') { S.listMax = num(d.max); return commit(); }
   const coll = f.dataset.form;
   ['amount','goal','price','qty','per'].forEach(k => { if (k in d) d[k] = num(d[k]); });
   if (d.end && d.end < d.start) return alert('La date de fin précède la date de début.');
@@ -266,7 +280,8 @@ function exportPDF() {
   section('Dépenses', ['Date','Libellé','Catégorie','Montant'], inMonth(S.dep, month).sort((a,b) => a.date.localeCompare(b.date)).map(x => [day(x.date), x.name + (x.items ? ` (${x.items.join(', ')})` : ''), x.cat, money(x.amount)]));
   section('Épargne (solde en fin de mois)', ['Nom','Solde','Objectif'], S.ep.map(a => [a.name, money(upTo(S.epm, a.id)), a.goal ? money(a.goal) : '-']));
   section('Investissements (fin de mois)', ['Nom','Type','Versé','Valeur','Gain / perte'], S.inv.map(p => { const x = position(p); return [p.name, p.kind, money(x.invested), money(x.value), money(x.gain)]; }));
-  section('Liste de courses', ['Article','Quantité','Prix estimé'], S.list.map(x => [x.name, x.qty, money(num(x.qty) * num(x.price))]));
+  const lb = listBudget();
+  section(lb.max ? `Liste de courses - budget ${money(lb.max)}, ${lb.left < 0 ? 'dépassement' : 'reste'} ${money(Math.abs(lb.left))}` : 'Liste de courses', ['Article','Quantité','Prix estimé'], S.list.map(x => [x.name, x.qty, money(num(x.qty) * num(x.price))]));
   doc.save(`budget-${month}.pdf`);
 }
 
