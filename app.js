@@ -3,8 +3,10 @@ const KEY = 'monbudget.v1';
 const TABS = {dash:'Tableau de bord', rev:'Revenus', fix:'Charges fixes', courses:'Courses', dep:'Dépenses', ep:'Épargne', inv:'Investissements', data:'Données'};
 const FIXCATS = ['Loyer','Énergie','Abonnement','Assurance','Crédit','Autre fixe'];
 const DEPCATS = ['Courses','Restaurant','Transport','Santé','Loisirs','Maison','Habits','Autre'];
+const CARDS = {visa:'Carte Visa', tr:'Ticket Resto'};
+const cardOf = x => x.card === 'tr' ? 'tr' : 'visa';
 const PER = {1:'Mensuel',2:'Tous les 2 mois',3:'Trimestriel',12:'Annuel'};
-const blank = () => ({rev:[], fix:[], list:[], dep:[], ep:[], epm:[], inv:[], invm:[], budgets:{}, listMax:0});
+const blank = () => ({rev:[], fix:[], list:[], dep:[], ep:[], epm:[], inv:[], invm:[], budgets:{}, listMax:0, cards:{}});
 
 let S = blank(), tab = 'dash', edit = null;
 try { S = Object.assign(blank(), JSON.parse(localStorage.getItem(KEY)) || {}); } catch (e) {}
@@ -102,17 +104,44 @@ function chart() {
   <div class="actions">${names.map((n, j) => `<span><b style="color:${colors[j]}">■</b> ${n}</span>`).join('')}</div>`;
 }
 
-function listBudget() {
-  const max = num(S.listMax), used = sum(S.list, x => num(x.qty) * num(x.price));
-  return {max, used, left: round(max - used), noPrice: S.list.filter(x => !num(x.price)).length};
+/* montants du mois, sinon ceux du dernier mois saisi avant lui */
+function cardMax(m) {
+  const k = Object.keys(S.cards).filter(x => x <= m).sort().pop();
+  if (k) return S.cards[k];
+  return {visa: num(S.listMax), tr: 0};
+}
+function listBudget(m = month) {
+  const max = cardMax(m), res = {};
+  const list = m === today.slice(0,7) ? S.list : [];
+  for (const c of Object.keys(CARDS)) {
+    /* Visa : seules les courses comptent. Ticket resto : toutes les dépenses payées avec la carte. */
+    const spent = sum(inMonth(S.dep, m).filter(x => cardOf(x) === c && (c === 'tr' || x.cat === 'Courses')), x => x.amount);
+    const planned = sum(list.filter(x => cardOf(x) === c), x => num(x.qty) * num(x.price));
+    res[c] = {max: num(max[c]), spent, planned, left: round(num(max[c]) - spent - planned)};
+  }
+  const t = k => sum(Object.values(res), x => x[k]);
+  res.total = {max: t('max'), spent: t('spent'), planned: t('planned'), left: t('left')};
+  res.noPrice = list.filter(x => !num(x.price)).length;
+  return res;
 }
 function budgetCard() {
-  const b = listBudget();
-  const field = `<form id="listmax"><label>Budget max de la liste (€)<input name="max" type="number" step="0.01" min="0" value="${b.max || ''}" placeholder="ex. 80"></label><button class="primary">Valider</button></form>`;
-  if (!b.max) return card('Budget courses', field);
-  return card('Budget courses', field + `<div class="kpis" style="margin:12px 0 8px">${kpi('Budget max', eur(b.max))}${kpi('Liste estimée', eur(b.used))}${kpi(b.left < 0 ? 'Dépassement' : 'Reste', eur(Math.abs(b.left)), b.left < 0 ? 'neg' : 'pos')}</div>
-    <div class="bar" role="progressbar" aria-label="Budget utilisé" aria-valuenow="${Math.round(b.used / b.max * 100)}"><i class="${b.left < 0 ? 'over' : ''}" style="width:${Math.min(100, b.used / b.max * 100)}%"></i></div>` +
-    (b.noPrice ? `<p class="neg">${b.noPrice} article(s) sans prix : non décompté(s). Cliquez sur « Modifier » pour ajouter le prix.</p>` : ''));
+  const b = listBudget(), max = cardMax(month);
+  const block = (name, x) => {
+    const used = round(x.spent + x.planned), pct = x.max ? Math.min(100, used / x.max * 100) : (used ? 100 : 0);
+    return `<div class="row"><b>${name}</b><b class="${x.left < 0 ? 'neg' : 'pos'}">${x.left < 0 ? 'Dépassement' : 'Reste'} ${eur(Math.abs(x.left))}</b></div>
+      <div class="bar"><i class="${x.left < 0 ? 'over' : ''}" style="width:${pct}%"></i></div>
+      <small class="mute">Budget ${eur(x.max)} · dépensé ${eur(x.spent)} · dans la liste ${eur(x.planned)}</small>`;
+  };
+  return card(`Budget courses de ${label(month)}`, `<form id="cardmax"><label>Montant carte Visa (€)<input name="visa" type="number" step="0.01" min="0" value="${num(max.visa) || ''}"></label><label>Montant Ticket Resto (€)<input name="tr" type="number" step="0.01" min="0" value="${num(max.tr) || ''}"></label><button class="primary">Valider</button></form>` +
+    block('Carte Visa', b.visa) + block('Ticket Resto', b.tr) + block('Budget max total', b.total) +
+    (b.noPrice ? `<p class="neg">${b.noPrice} article(s) sans prix : non décompté(s).</p>` : ''));
+}
+function cardExpenses() {
+  const l = inMonth(S.dep, month).filter(x => x.cat === 'Courses' || cardOf(x) === 'tr').sort((a, b) => b.date.localeCompare(a.date));
+  return card('Dépenses par carte', Object.entries(CARDS).map(([c, name]) => {
+    const own = l.filter(x => cardOf(x) === c);
+    return `<h2 style="margin-top:12px">${name} : ${eur(sum(own, x => x.amount))}</h2>` + table(['Date','Libellé','Catégorie','Montant',''], own.map(x => `<tr><td>${day(x.date)}</td><td>${esc(x.name)}${x.items?.length ? `<div class="mute">${esc(x.items.join(', '))}</div>` : ''}</td><td>${esc(x.cat)}</td><td class="num">${eur(x.amount)}</td>${actions('dep', x.id, false)}</tr>`), 'Aucune dépense ce mois-ci.');
+  }).join(''));
 }
 
 /* ---------- vues ---------- */
@@ -144,14 +173,14 @@ const views = {
   courses() {
     const checked = S.list.filter(x => x.done), est = a => sum(a, x => num(x.qty) * num(x.price));
     const known = [...new Set(S.list.map(x => x.name).concat(S.dep.flatMap(x => x.items || [])))];
-    return budgetCard() + card('Ajouter à la liste de courses', form('list', [['name','Article','text'], ['qty','Quantité','number',1], ['price','Prix unitaire estimé (€)','number','',true]]).replace('name="name"', 'name="name" list="known"') + `<datalist id="known">${known.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`) +
-      card(`Ma liste · estimation ${eur(est(S.list))}`, table(['Pris','Article','Qté','Prix estimé',''], S.list.map(x => `<tr class="${x.done ? 'done' : ''}"><td><input type="checkbox" data-check="${esc(x.id)}" ${x.done ? 'checked' : ''} aria-label="Pris"></td><td>${esc(x.name)}</td><td class="num">${num(x.qty)}</td><td class="num">${eur(num(x.qty) * num(x.price))}</td>${actions('list', x.id)}</tr>`), 'La liste est vide.') +
-      (checked.length ? `<form id="buy" class="actions"><label>Total payé en caisse (€)<input name="total" type="number" step="0.01" min="0.01" required value="${est(checked) || ''}"></label><label>Date<input name="date" type="date" required value="${defDate()}"></label><button class="primary">Enregistrer l'achat (${checked.length} article${checked.length > 1 ? 's' : ''})</button></form>` : '<p class="mute">Cochez les articles achetés pour enregistrer le ticket en dépense.</p>'));
+    return budgetCard() + card('Ajouter à la liste de courses', form('list', [['name','Article','text'], ['qty','Quantité','number',1], ['price','Prix unitaire estimé (€)','number','',true], ['card','Payer avec','select',Object.entries(CARDS)]]).replace('name="name"', 'name="name" list="known"') + `<datalist id="known">${known.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`) +
+      card(`Ma liste · estimation ${eur(est(S.list))}`, table(['Pris','Article','Carte','Qté','Prix estimé',''], S.list.map(x => `<tr class="${x.done ? 'done' : ''}"><td><input type="checkbox" data-check="${esc(x.id)}" ${x.done ? 'checked' : ''} aria-label="Pris"></td><td>${esc(x.name)}</td><td>${CARDS[cardOf(x)]}</td><td class="num">${num(x.qty)}</td><td class="num">${eur(num(x.qty) * num(x.price))}</td>${actions('list', x.id)}</tr>`), 'La liste est vide.') +
+      (checked.length ? `<form id="buy" class="actions">${Object.entries(CARDS).map(([c, name]) => `<label>Payé ${name} (€)<input name="${c}" type="number" step="0.01" min="0" value="${est(checked.filter(x => cardOf(x) === c)) || ''}"></label>`).join('')}<label>Date<input name="date" type="date" required value="${defDate()}"></label><button class="primary">Enregistrer l'achat (${checked.length} article${checked.length > 1 ? 's' : ''})</button></form>` : '<p class="mute">Cochez les articles achetés pour enregistrer le ticket en dépense.</p>')) + cardExpenses();
   },
   dep() {
     const l = inMonth(S.dep, month).sort((a, b) => b.date.localeCompare(a.date));
-    return card('Nouvelle dépense', form('dep', [['date','Date','date',defDate()], ['name','Libellé','text'], ['cat','Catégorie','select',opts(DEPCATS)], ['amount','Montant (€)','number']])) +
-      card(`Dépenses de ${label(month)} : ${eur(sum(l, x => x.amount))}`, table(['Date','Libellé','Catégorie','Montant',''], l.map(x => `<tr><td>${day(x.date)}</td><td>${esc(x.name)}${x.items ? `<div class="mute">${esc(x.items.join(', '))}</div>` : ''}</td><td>${esc(x.cat)}</td><td class="num">${eur(x.amount)}</td>${actions('dep', x.id)}</tr>`))) +
+    return card('Nouvelle dépense', form('dep', [['date','Date','date',defDate()], ['name','Libellé','text'], ['cat','Catégorie','select',opts(DEPCATS)], ['amount','Montant (€)','number'], ['card','Payé avec','select',Object.entries(CARDS)]])) +
+      card(`Dépenses de ${label(month)} : ${eur(sum(l, x => x.amount))}`, table(['Date','Libellé','Catégorie','Montant',''], l.map(x => `<tr><td>${day(x.date)}</td><td>${esc(x.name)}${x.items?.length ? `<div class="mute">${esc(x.items.join(', '))}</div>` : ''}</td><td>${esc(x.cat)}<div class="mute">${CARDS[cardOf(x)]}</div></td><td class="num">${eur(x.amount)}</td>${actions('dep', x.id)}</tr>`))) +
       card('Plafonds mensuels', `<form id="budgets">${DEPCATS.map(c => `<label>${c}<input type="number" min="0" step="1" name="${c}" value="${esc(S.budgets[c] || '')}"></label>`).join('')}<button class="primary">Enregistrer</button></form>`);
   },
   ep() {
@@ -195,11 +224,13 @@ document.addEventListener('submit', e => {
   if (f.id === 'value') { const p = S.inv.find(x => x.id === d.ref); (p.values ||= {})[d.date] = num(d.v); return commit(); }
   if (f.id === 'buy') {
     const bought = S.list.filter(x => x.done);
-    S.dep.push({id:uid(), date:d.date, name:'Courses', cat:'Courses', amount:num(d.total), items:bought.map(x => x.name)});
+    const paid = Object.keys(CARDS).filter(c => num(d[c]) > 0);
+    if (!paid.length) return alert('Saisissez le montant payé sur au moins une carte.');
+    paid.forEach(c => S.dep.push({id:uid(), date:d.date, name:'Courses', cat:'Courses', card:c, amount:num(d[c]), items:bought.filter(x => cardOf(x) === c).map(x => x.name)}));
     S.list = S.list.filter(x => !x.done);
     month = d.date.slice(0, 7); return commit();
   }
-  if (f.id === 'listmax') { S.listMax = num(d.max); return commit(); }
+  if (f.id === 'cardmax') { S.cards[month] = {visa:num(d.visa), tr:num(d.tr)}; return commit(); }
   const coll = f.dataset.form;
   ['amount','goal','price','qty','per'].forEach(k => { if (k in d) d[k] = num(d[k]); });
   if (d.end && d.end < d.start) return alert('La date de fin précède la date de début.');
@@ -226,7 +257,7 @@ document.addEventListener('click', e => {
   else if ('export' in d) download(`budget-${today}.json`, JSON.stringify(S, null, 2), 'application/json');
   else if ('csv' in d) {
     const cell = v => { let s = String(v); if (/^[=+\-@]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
-    const rows = [['Date','Libellé','Catégorie','Montant']].concat(S.dep.map(x => [x.date, x.name, x.cat, String(x.amount).replace('.', ',')]));
+    const rows = [['Date','Libellé','Catégorie','Montant','Carte']].concat(S.dep.map(x => [x.date, x.name, x.cat, String(x.amount).replace('.', ','), CARDS[cardOf(x)]]));
     download(`depenses-${today}.csv`, '\ufeff' + rows.map(r => r.map(cell).join(';')).join('\r\n'), 'text/csv');
   }
   else if ('wipe' in d) { if (confirm('Effacer définitivement toutes les données ?')) { S = blank(); commit(); } }
@@ -277,11 +308,12 @@ function exportPDF() {
   section('Répartition par catégorie', ['Catégorie','Montant'], byCategory(month).map(([c, v]) => [c, money(v)]));
   section('Revenus', ['Libellé','Montant'], revs(month).map(x => [x.name, money(amount(x, month))]));
   section('Charges fixes', ['Libellé','Catégorie','Montant'], fixes(month).map(x => [x.name, x.cat, money(amount(x, month))]));
-  section('Dépenses', ['Date','Libellé','Catégorie','Montant'], inMonth(S.dep, month).sort((a,b) => a.date.localeCompare(b.date)).map(x => [day(x.date), x.name + (x.items ? ` (${x.items.join(', ')})` : ''), x.cat, money(x.amount)]));
+  section('Dépenses', ['Date','Libellé','Catégorie','Carte','Montant'], inMonth(S.dep, month).sort((a,b) => a.date.localeCompare(b.date)).map(x => [day(x.date), x.name + (x.items?.length ? ` (${x.items.join(', ')})` : ''), x.cat, CARDS[cardOf(x)], money(x.amount)]));
   section('Épargne (solde en fin de mois)', ['Nom','Solde','Objectif'], S.ep.map(a => [a.name, money(upTo(S.epm, a.id)), a.goal ? money(a.goal) : '-']));
   section('Investissements (fin de mois)', ['Nom','Type','Versé','Valeur','Gain / perte'], S.inv.map(p => { const x = position(p); return [p.name, p.kind, money(x.invested), money(x.value), money(x.gain)]; }));
   const lb = listBudget();
-  section(lb.max ? `Liste de courses - budget ${money(lb.max)}, ${lb.left < 0 ? 'dépassement' : 'reste'} ${money(Math.abs(lb.left))}` : 'Liste de courses', ['Article','Quantité','Prix estimé'], S.list.map(x => [x.name, x.qty, money(num(x.qty) * num(x.price))]));
+  section('Budget courses par carte', ['Carte','Budget','Dépensé','Dans la liste','Reste'], lb.total.max || lb.total.spent ? [['visa','Carte Visa'], ['tr','Ticket Resto'], ['total','Total']].map(([k, n]) => [n, money(lb[k].max), money(lb[k].spent), money(lb[k].planned), money(lb[k].left)]) : []);
+  section('Liste de courses', ['Article','Carte','Quantité','Prix estimé'], S.list.map(x => [x.name, CARDS[cardOf(x)], x.qty, money(num(x.qty) * num(x.price))]));
   doc.save(`budget-${month}.pdf`);
 }
 
